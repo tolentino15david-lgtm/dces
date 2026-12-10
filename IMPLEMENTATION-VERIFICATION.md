@@ -28,3 +28,10 @@ A full `npm run install:all` / Vite production build could not run because the p
 - Do not commit `.env`, `node_modules`, `frontend/dist`, or local SQLite database files.
 - Back up/export any existing demo data before redeployment; the current Render Free demo configuration uses ephemeral `/tmp` storage.
 - After updating the GitHub repository, verify the Render build log, sign in, save test entries in each category, confirm dashboard totals before submitting, export Excel and PDF, and inspect the DCES Export Data, Budget Breakdown, and Utilization Breakdown sheets/pages.
+
+## Follow-up visual/export update (2026-12-11)
+
+- Dashboard activity table now exposes `UTILIZATION TOTAL` per activity; the activities API already provided `utilization_total` from the saved utilization lines.
+- Excel `DCES Export Data` retains the consolidated activity rows and now includes a second filterable itemized table that mirrors all Budget Breakdown and Utilization Breakdown rows.
+- Local static checks for this follow-up: `node --check backend/server.js` passed; frontend `App.jsx` parsed successfully as JSX using the installed TypeScript parser.
+- A full Vite build and end-to-end ExcelJS workbook generation were not run in this environment; those still need to be confirmed locally after dependencies are installed.

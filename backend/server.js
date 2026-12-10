@@ -670,6 +670,52 @@ app.get("/api/exports/gpb.xlsx", requireAuth, async (req,res) => {
     };
     for(const r of budgetRows) budgetSheet.addRow([r.activity_id,r.department_name,r.gad_activity,r.category,itemizedBreakdown(r),r.amount,r.notes]);
     for(const r of utilRows) utilizationSheet.addRow([r.activity_id,r.department_name,r.gad_activity,months[Number(r.month)-1]||r.month,r.category,itemizedBreakdown(r),r.amount,r.notes]);
+
+    // DCES Export Data contains both the one-row-per-activity summary above and a
+    // complete itemized-detail table below. This duplicates the breakdown-sheet
+    // records intentionally so users do not need to copy/paste between worksheets.
+    const detailRows = [
+      ...budgetRows.map(r => ["Budget",r.activity_id,r.department_name,r.gad_activity,"",r.category,r.item||r.position||"",itemizedBreakdown(r),Number(r.amount||0),r.notes||""]),
+      ...utilRows.map(r => ["Utilization",r.activity_id,r.department_name,r.gad_activity,months[Number(r.month)-1]||String(r.month||""),r.category,r.item||r.position||"",itemizedBreakdown(r),Number(r.amount||0),r.notes||""])
+    ];
+    const detailTitleRow = data.rowCount + 2;
+    data.mergeCells(detailTitleRow,1,detailTitleRow,10);
+    const detailTitle = data.getCell(detailTitleRow,1);
+    detailTitle.value = "ITEMIZED BUDGET & UTILIZATION DETAILS";
+    detailTitle.font = {bold:true,color:{argb:"FFFFFFFF"},size:12};
+    detailTitle.fill = {type:"pattern",pattern:"solid",fgColor:{argb:"FF17365D"}};
+    detailTitle.alignment = {vertical:"middle"};
+    data.getRow(detailTitleRow).height = 22;
+    const detailHeaders=[
+      "Record Type","Activity ID","Responsible Unit","GAAD Activity","Month",
+      "Category","Item Description","Category-Specific Itemized Breakdown",
+      "Amount / Actual Amount","Cost Breakdown / Notes"
+    ];
+    if(detailRows.length){
+      data.addTable({
+        name:"DCESItemizedDetails",
+        ref:`A${detailTitleRow+1}`,
+        headerRow:true,
+        totalsRow:false,
+        style:{theme:"TableStyleMedium2",showRowStripes:true},
+        columns:detailHeaders.map(name=>({name,filterButton:true})),
+        rows:detailRows
+      });
+    }else{
+      // ExcelJS 4.4.0 requires at least one data row for addTable; preserve the
+      // detail-section headers without creating an invalid empty Excel table.
+      const headerRow=data.getRow(detailTitleRow+1);
+      detailHeaders.forEach((header,index)=>{headerRow.getCell(index+1).value=header;});
+      headerRow.font={bold:true,color:{argb:"FFFFFFFF"}};
+      headerRow.fill={type:"pattern",pattern:"solid",fgColor:{argb:"FF244867"}};
+      headerRow.alignment={vertical:"middle",wrapText:true};
+    }
+    const detailWidths=[18,18,30,36,16,22,30,54,20,40];
+    detailWidths.forEach((width,index)=>{data.getColumn(index+1).width=Math.max(data.getColumn(index+1).width||0,width);});
+    for(let rowNo=detailTitleRow+1;rowNo<=detailTitleRow+1+detailRows.length;rowNo++){
+      data.getRow(rowNo).alignment={vertical:"top",wrapText:true};
+    }
+
     for(const a of rows) accomplishments.addRow([a.activity_id,a.department_name,a.gad_activity,a.actual_female,a.actual_male,a.actual_na,a.actual_results,accomplishmentStatus(a),a.actual_cost,a.actual_cost_breakdown,a.actual_justification,a.actual_variance]);
     for(const sh of [budgetSheet,utilizationSheet,accomplishments]){sh.views=[{state:"frozen",ySplit:1}];sh.getRow(1).font={bold:true};sh.autoFilter={from:{row:1,column:1},to:{row:1,column:sh.columnCount}};sh.columns.forEach(c=>{const vals=(c.values||[]).filter(v=>v!=null).map(v=>String(v).length+2);c.width=Math.min(36,Math.max(14,...vals));});}
     for(let rowNo=2;rowNo<=accomplishments.rowCount;rowNo++){const finished=String(accomplishments.getCell(rowNo,11).value||"").trim();const status=String(accomplishments.getCell(rowNo,8).value||"");const fill=finished?"FFE2F7E8":status==="On Process"?"FFFFF4CC":"FFE5E7EB";accomplishments.getCell(rowNo,8).fill={type:"pattern",pattern:"solid",fgColor:{argb:fill}};}

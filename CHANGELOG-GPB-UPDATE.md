@@ -50,3 +50,11 @@
 - Recompute dashboard summary after saves, edits, deletions and workflow updates.
 - Spell out month names in Excel Utilization Breakdown.
 - Populate DCES Export Data with per-activity Budget and Utilization category totals so it is the summary view while detailed sheets remain available.
+
+## 2026-12-11 — Dashboard utilization and consolidated export details
+
+- Added a per-activity **UTILIZATION TOTAL** column beside PS TOTAL and MOOE TOTAL in the dashboard activity list. It uses the existing `utilization_total` value already returned by `/api/activities`.
+- Kept the dashboard-wide Utilization Total summary card; the new activity-list column makes each activity's utilization visible without opening the activity.
+- Expanded the Excel `DCES Export Data` worksheet with a second filterable table titled **ITEMIZED BUDGET & UTILIZATION DETAILS**.
+- The new table automatically duplicates each row from the `Budget Breakdown` and `Utilization Breakdown` worksheets, identifying each record as Budget or Utilization and including activity ID, responsible unit, GAAD activity, month (month name for utilization), category, item description, category-specific breakdown, amount, and notes.
+- This keeps the existing one-row-per-activity summary at the top of `DCES Export Data` and adds all itemized entries below it, avoiding copy/paste and avoiding mixing detail amounts into the activity summary totals.
