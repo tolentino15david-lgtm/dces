@@ -1,0 +1,30 @@
+# DCES implementation verification — 10 December 2026
+
+## Included changes
+
+1. Budget Plan and Utilization drafts reset on category changes. Previously saved database entries are not removed. The draft also resets when changing activity and after successful save.
+2. Category-specific fields and labels are applied to both forms; PS-only salary fields are shown only for PS.
+3. Dashboard summary aggregates saved records across Draft, Submitted, Returned and Approved workflow states. Encoded totals are shown separately from approved-only totals.
+4. Summary refresh is requested after activity and line saves, line edits/deletes, and workflow decisions.
+5. Excel Utilization Breakdown uses January–December names.
+6. DCES Export Data summarizes each activity with Budget Plan and Utilization totals per category; detailed sheets remain separate.
+7. Excel and PDF continue to include Utilization Breakdown.
+
+## Checks completed in this environment
+
+- `node --check backend/server.js`: passed.
+- TypeScript JSX parser/transpiler check for `frontend/src/App.jsx`: passed.
+- JSX parse check for `frontend/src/main.jsx`: passed.
+- SQLite summary-query smoke test using sample Draft, Submitted, Approved records: passed; unapproved values were included in encoded totals and excluded from approved-only totals.
+- Static inspection confirms English month names are written to the Excel Utilization Breakdown.
+
+## Checks not completed here
+
+A full `npm run install:all` / Vite production build could not run because the package registry was unreachable from this environment (`EAI_AGAIN` while resolving registry.npmjs.org). Therefore the ZIP is source-checked, but a full dependency-backed build and end-to-end browser/export test still must pass in Render or a connected local environment before treating deployment as production-verified.
+
+## Deployment notes
+
+- Keep Node.js 22.x (the Render configuration pins Node 22.23.5).
+- Do not commit `.env`, `node_modules`, `frontend/dist`, or local SQLite database files.
+- Back up/export any existing demo data before redeployment; the current Render Free demo configuration uses ephemeral `/tmp` storage.
+- After updating the GitHub repository, verify the Render build log, sign in, save test entries in each category, confirm dashboard totals before submitting, export Excel and PDF, and inspect the DCES Export Data, Budget Breakdown, and Utilization Breakdown sheets/pages.
