@@ -35,3 +35,13 @@ A full `npm run install:all` / Vite production build could not run because the p
 - Excel `DCES Export Data` retains the consolidated activity rows and now includes a second filterable itemized table that mirrors all Budget Breakdown and Utilization Breakdown rows.
 - Local static checks for this follow-up: `node --check backend/server.js` passed; frontend `App.jsx` parsed successfully as JSX using the installed TypeScript parser.
 - A full Vite build and end-to-end ExcelJS workbook generation were not run in this environment; those still need to be confirmed locally after dependencies are installed.
+
+
+## Follow-up correction — 11 December 2026
+
+- Added a per-activity `NEP BUDGET TOTAL` column beside PS, MOOE, and Utilization totals on the dashboard activity table. The overall NEP Budget summary card remains present.
+- Reworked Excel `DCES Export Data` to remain one row per activity. Removed the appended itemized-detail table below the summary.
+- Budget line details now populate the existing NEP/GAA Cost Breakdown cells as wrapped multiline text; utilization line details populate the GPB-standard Actual Cost Breakdown field. Each detail line retains its month/category/item formula/amount where applicable.
+- Kept the separate Budget Breakdown and Utilization Breakdown tabs for full row-by-row detail.
+- Updated activities CSV to include itemized budget and utilization details in its existing Cost Breakdown fields, keeping one CSV record per activity.
+- Backend syntax passed with Node 22. A dependency-backed Vite build and real ExcelJS workbook-generation test were not run in this isolated build environment; verify those locally before Render deployment.

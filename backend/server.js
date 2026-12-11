@@ -488,10 +488,49 @@ app.get("/api/reports/summary", requireAuth, (req,res)=>{
 });
 app.get("/api/reports/activities.csv", requireAuth, (req,res)=>{
   const year = Number(req.query.year || 2027);
-  const rows=["admin","technical","finance"].includes(req.session.user.role)
+  let rows=["admin","technical","finance"].includes(req.session.user.role)
     ? db.prepare("SELECT * FROM activities WHERE year_id=? ORDER BY activity_id").all(year)
     : db.prepare("SELECT * FROM activities WHERE year_id=? AND department_id=? ORDER BY activity_id").all(year, req.session.user.departmentId);
-  // Stable GPB export schema: include every encoding field even when the year has no records.
+  const ids=rows.map(a=>a.activity_id);
+  const marks=ids.map(()=>"?").join(",");
+  const budgetRows=ids.length?db.prepare(`SELECT bl.*,a.budget_source,a.budget_nep,a.budget_gaa FROM budget_lines bl JOIN activities a ON a.activity_id=bl.activity_id WHERE bl.activity_id IN (${marks}) ORDER BY a.activity_id,bl.category,bl.id`).all(...ids):[];
+  const utilRows=ids.length?db.prepare(`SELECT u.* FROM utilization u WHERE u.activity_id IN (${marks}) ORDER BY u.activity_id,u.month,u.category,u.id`).all(...ids):[];
+  const monthNames=["January","February","March","April","May","June","July","August","September","October","November","December"];
+  const describeLine=r=>{
+    const item=String(r.item||r.position||"Item");
+    if(r.category==="PS")return `${r.position||item} | Staff: ${r.staff_count||0} | Hours: ${r.hours||0} | Patients/Participants: ${r.patients||0} | SG: ${r.salary_grade||"—"} | Hourly rate: ₱${Number(r.hourly_rate||0).toFixed(2)}`;
+    if(r.category==="MATERIALS")return `${item} | Quantity of Item: ${r.quantity||0} × Price per Unit: ₱${Number(r.unit_price||0).toFixed(2)}`;
+    if(r.category==="VENUE/FOOD")return `${item} | Quantity of Pack: ${r.quantity||0} × Price per Pack: ₱${Number(r.unit_price||0).toFixed(2)}`;
+    if(r.category==="PATIENT EXPENSE")return `${item} | Patients: ${r.patients||0} × Quantity per patient: ${r.quantity||0} × Unit price: ₱${Number(r.unit_price||0).toFixed(2)}`;
+    if(r.category==="HONORARIA")return `Rate per Hour: ₱${Number(r.rate_per_hour||0).toFixed(2)} × No. of Hours: ${r.hours||0}`;
+    return item;
+  };
+  const cash=n=>`₱${Number(n||0).toLocaleString("en-PH",{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+  const budgetByActivity=new Map(ids.map(id=>[id,{nep:[],gaa:[]}]));
+  const utilizationByActivity=new Map(ids.map(id=>[id,[]]));
+  for(const line of budgetRows){
+    const target=budgetByActivity.get(line.activity_id);if(!target)continue;
+    const isNep=String(line.budget_source||"").toUpperCase().includes("NEP")||(Number(line.budget_nep||0)>0&&Number(line.budget_gaa||0)===0);
+    target[isNep?"nep":"gaa"].push(`[${line.category}] ${describeLine(line)} | Total: ${cash(line.amount)}`);
+  }
+  for(const line of utilRows){
+    const month=monthNames[Number(line.month)-1]||String(line.month||"");
+    const target=utilizationByActivity.get(line.activity_id);if(target)target.push(`[${month}] [${line.category}] ${describeLine(line)} | Actual Amount: ${cash(line.amount)}`);
+  }
+  const combine=(existing,lines)=>[String(existing||"").trim(),...lines].filter(Boolean).join("\n");
+  rows=rows.map(a=>{
+    const budget=budgetByActivity.get(a.activity_id)||{nep:[],gaa:[]};
+    const utilization=utilizationByActivity.get(a.activity_id)||[];
+    const actualCost=utilRows.filter(r=>r.activity_id===a.activity_id).reduce((sum,r)=>sum+Number(r.amount||0),0);
+    return {...a,
+      nep_cost_breakdown:combine(a.nep_cost_breakdown,budget.nep),
+      gaa_cost_breakdown:combine(a.gaa_cost_breakdown,budget.gaa),
+      actual_cost:actualCost||Number(a.actual_cost||0),
+      actual_cost_breakdown:combine(a.actual_cost_breakdown,utilization)
+    };
+  });
+  // Keep one CSV row per activity. All itemized details are placed in the
+  // existing NEP/GAA/Actual Cost Breakdown fields as line-separated cell text.
   const columns = [
     ["activity_id","Activity ID"],["scope","Scope of Activity"],["program_classification","GAD Agenda Subgoals"],["gad_agenda_subgoals","GAD Agenda Subgoals (Detail)"],
     ["gad_mandate","GAD Mandate"],["gender_issue","Gender Issue"],["cause_gender_issue","Cause of Gender Issue"],["gad_activity","GAD Activity"],
@@ -507,7 +546,6 @@ app.get("/api/reports/activities.csv", requireAuth, (req,res)=>{
   res.setHeader("Content-Disposition", `attachment; filename="dces-gpb-${year}.csv"`);
   res.send("\uFEFF" + csv);
 });
-
 
 function exportRowsForUser(req, year) {
   const broad = ["admin","technical","finance"].includes(req.session.user.role);
@@ -589,9 +627,44 @@ app.get("/api/exports/gpb.xlsx", requireAuth, async (req,res) => {
       ws.getCell(rowNo,40).value=null; // Reserved for GFPS Secretariat feedback only.
 
     }
-    // Preserve the official form sheet and add a complete, filterable data worksheet.
+    // DCES Export Data stays as one row per activity, using the official GPB
+    // cost-breakdown fields for multiline itemized content. No detail table is
+    // appended below the activity data, so the template remains a single export table.
     const data=wb.getWorksheet("DCES Export Data")||wb.addWorksheet("DCES Export Data");
     if(data.rowCount) data.spliceRows(1,data.rowCount);
+
+    const exportIds=rows.map(a=>a.activity_id);
+    const budgetRows=exportIds.length?db.prepare(`SELECT bl.*,a.gad_activity,d.name department_name FROM budget_lines bl JOIN activities a ON a.activity_id=bl.activity_id LEFT JOIN departments d ON d.id=a.department_id WHERE bl.activity_id IN (${exportIds.map(()=>"?").join(",")}) ORDER BY a.activity_id,bl.category,bl.id`).all(...exportIds):[];
+    const utilRows=exportIds.length?db.prepare(`SELECT u.*,a.gad_activity,d.name department_name FROM utilization u JOIN activities a ON a.activity_id=u.activity_id LEFT JOIN departments d ON d.id=a.department_id WHERE u.activity_id IN (${exportIds.map(()=>"?").join(",")}) ORDER BY a.activity_id,u.month,u.category,u.id`).all(...exportIds):[];
+    const itemizedBreakdown=r=>{
+      const item=String(r.item||r.position||"Item");
+      if(r.category==="PS")return `${r.position||item} | Staff: ${r.staff_count||0} | Hours: ${r.hours||0} | Patients/Participants: ${r.patients||0} | SG: ${r.salary_grade||"—"} | Hourly rate: ₱${Number(r.hourly_rate||0).toFixed(2)}`;
+      if(r.category==="MATERIALS")return `${item} | Quantity of Item: ${r.quantity||0} × Price per Unit: ₱${Number(r.unit_price||0).toFixed(2)}`;
+      if(r.category==="VENUE/FOOD")return `${item} | Quantity of Pack: ${r.quantity||0} × Price per Pack: ₱${Number(r.unit_price||0).toFixed(2)}`;
+      if(r.category==="PATIENT EXPENSE")return `${item} | Patients: ${r.patients||0} × Quantity per patient: ${r.quantity||0} × Unit price: ₱${Number(r.unit_price||0).toFixed(2)}`;
+      if(r.category==="HONORARIA")return `Rate per Hour: ₱${Number(r.rate_per_hour||0).toFixed(2)} × No. of Hours: ${r.hours||0}`;
+      return item;
+    };
+    const peso=n=>`₱${Number(n||0).toLocaleString("en-PH",{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+    const appendLines=(existing,lines)=>[String(existing||"").trim(),...lines].filter(Boolean).join("\n");
+    const utilizationDetailsByActivity=new Map(exportIds.map(id=>[id,[]]));
+    const budgetDetailsBySource=new Map(exportIds.map(id=>[id,{nep:[],gaa:[]} ]));
+    for(const r of budgetRows){
+      const line=`[${r.category}] ${itemizedBreakdown(r)} | Total: ${peso(r.amount)}`;
+      const activity=rows.find(a=>a.activity_id===r.activity_id);
+      const target=budgetDetailsBySource.get(r.activity_id);
+      if(target){
+        const source=String(activity?.budget_source||"").toUpperCase();
+        const useNep=source.includes("NEP")||(Number(activity?.budget_nep||0)>0&&Number(activity?.budget_gaa||0)===0);
+        target[useNep?"nep":"gaa"].push(line);
+      }
+    }
+    for(const r of utilRows){
+      const month=months[Number(r.month)-1]||String(r.month||"");
+      const line=`[${month}] [${r.category}] ${itemizedBreakdown(r)} | Actual Amount: ${peso(r.amount)}`;
+      const lines=utilizationDetailsByActivity.get(r.activity_id);if(lines)lines.push(line);
+    }
+
     data.columns=[
       {header:"Activity ID",key:"activity_id",width:18},{header:"Activity Type",key:"activity_type",width:24},{header:"Department",key:"department_name",width:34},
       {header:"Scope of Activity",key:"scope",width:24},{header:"GAD Agenda Subgoals",key:"gad_agenda_subgoals",width:28},
@@ -600,10 +673,10 @@ app.get("/api/exports/gpb.xlsx", requireAuth, async (req,res) => {
       {header:"GAD Activities",key:"gad_activity",width:36},{header:"Performance Indicators",key:"performance_indicators",width:36},
       {header:"NEP Target Female",key:"targets_female",width:18},{header:"NEP Target Male",key:"targets_male",width:18},
       {header:"NEP Target N/A",key:"targets_na",width:18},{header:"GAD Budget (NEP)",key:"budget_nep",width:18},
-      {header:"Cost Breakdown (NEP)",key:"nep_cost_breakdown",width:36},{header:"GAD Justification (NEP)",key:"nep_justification",width:36},
+      {header:"Cost Breakdown (NEP)",key:"nep_cost_breakdown_export",width:54},{header:"GAD Justification (NEP)",key:"nep_justification",width:36},
       {header:"Remarks",key:"variance_remarks",width:30},{header:"GAA Target Female",key:"gaa_female",width:18},
       {header:"GAA Target Male",key:"gaa_male",width:18},{header:"GAA Target N/A",key:"gaa_na",width:18},
-      {header:"GAD Budget (GAA)",key:"budget_gaa",width:18},{header:"Cost Breakdown (GAA)",key:"gaa_cost_breakdown",width:36},
+      {header:"GAD Budget (GAA)",key:"budget_gaa",width:18},{header:"Cost Breakdown (GAA)",key:"gaa_cost_breakdown_export",width:54},
       {header:"GAD Justification (GAA)",key:"gaa_justification",width:36},
       {header:"Responsible Unit",key:"responsible_unit",width:28},{header:"Workflow Status",key:"workflow_status",width:18},
       {header:"PS Budget Total",key:"budget_ps_total",width:18},{header:"Materials Budget Total",key:"budget_materials_total",width:20},
@@ -612,24 +685,29 @@ app.get("/api/exports/gpb.xlsx", requireAuth, async (req,res) => {
       {header:"Approved Itemized Budget Total",key:"approved_itemized_budget_total",width:26},
       {header:"PS Utilization Total",key:"util_ps_total",width:20},{header:"Materials Utilization Total",key:"util_materials_total",width:22},
       {header:"Venue/Food Utilization Total",key:"util_venue_food_total",width:24},{header:"Patient Expense Utilization Total",key:"util_patient_expense_total",width:26},
-      {header:"Honoraria Utilization Total",key:"util_honoraria_total",width:22},{header:"Total Utilization",key:"utilization_total",width:20}
+      {header:"Honoraria Utilization Total",key:"util_honoraria_total",width:22},{header:"Total Utilization / Actual Cost",key:"utilization_total",width:24},
+      {header:"Actual Cost Breakdown",key:"actual_cost_breakdown_export",width:58}
     ];
-    // The summary sheet contains one consolidated row per activity; details remain in the separate breakdown sheets.
-    const exportIdsForTotals=rows.map(a=>a.activity_id);
+
     const emptyCategoryTotals=()=>({PS:0,MATERIALS:0,"VENUE/FOOD":0,"PATIENT EXPENSE":0,HONORARIA:0});
-    const budgetTotalsByActivity=new Map(exportIdsForTotals.map(id=>[id,emptyCategoryTotals()]));
-    const utilizationTotalsByActivity=new Map(exportIdsForTotals.map(id=>[id,emptyCategoryTotals()]));
-    if(exportIdsForTotals.length){
-      const marks=exportIdsForTotals.map(()=>"?").join(",");
-      const groupedBudget=db.prepare(`SELECT activity_id,category,COALESCE(SUM(amount),0) total FROM budget_lines WHERE activity_id IN (${marks}) GROUP BY activity_id,category`).all(...exportIdsForTotals);
-      const groupedUtilization=db.prepare(`SELECT activity_id,category,COALESCE(SUM(amount),0) total FROM utilization WHERE activity_id IN (${marks}) GROUP BY activity_id,category`).all(...exportIdsForTotals);
+    const budgetTotalsByActivity=new Map(exportIds.map(id=>[id,emptyCategoryTotals()]));
+    const utilizationTotalsByActivity=new Map(exportIds.map(id=>[id,emptyCategoryTotals()]));
+    if(exportIds.length){
+      const marks=exportIds.map(()=>"?").join(",");
+      const groupedBudget=db.prepare(`SELECT activity_id,category,COALESCE(SUM(amount),0) total FROM budget_lines WHERE activity_id IN (${marks}) GROUP BY activity_id,category`).all(...exportIds);
+      const groupedUtilization=db.prepare(`SELECT activity_id,category,COALESCE(SUM(amount),0) total FROM utilization WHERE activity_id IN (${marks}) GROUP BY activity_id,category`).all(...exportIds);
       for(const row of groupedBudget){const target=budgetTotalsByActivity.get(row.activity_id);if(target&&Object.hasOwn(target,row.category))target[row.category]=Number(row.total||0);}
       for(const row of groupedUtilization){const target=utilizationTotalsByActivity.get(row.activity_id);if(target&&Object.hasOwn(target,row.category))target[row.category]=Number(row.total||0);}
     }
     const summaryRows=rows.map(activity=>{
       const b=budgetTotalsByActivity.get(activity.activity_id)||emptyCategoryTotals();
       const u=utilizationTotalsByActivity.get(activity.activity_id)||emptyCategoryTotals();
+      const details=budgetDetailsBySource.get(activity.activity_id)||{nep:[],gaa:[]};
+      const utilizationDetails=utilizationDetailsByActivity.get(activity.activity_id)||[];
       return {...activity,
+        nep_cost_breakdown_export:appendLines(activity.nep_cost_breakdown,details.nep),
+        gaa_cost_breakdown_export:appendLines(activity.gaa_cost_breakdown,details.gaa),
+        actual_cost_breakdown_export:appendLines(activity.actual_cost_breakdown,utilizationDetails),
         budget_ps_total:b.PS,budget_materials_total:b.MATERIALS,budget_venue_food_total:b["VENUE/FOOD"],
         budget_patient_expense_total:b["PATIENT EXPENSE"],budget_honoraria_total:b.HONORARIA,
         budget_itemized_total:Object.values(b).reduce((sum,value)=>sum+value,0),
@@ -644,9 +722,15 @@ app.get("/api/exports/gpb.xlsx", requireAuth, async (req,res) => {
     data.autoFilter={from:{row:1,column:1},to:{row:1,column:data.columns.length}};
     data.getRow(1).font={bold:true,color:{argb:"FFFFFFFF"}};
     data.getRow(1).fill={type:"pattern",pattern:"solid",fgColor:{argb:"FF17365D"}};
-    data.eachRow((row,i)=>{row.alignment={vertical:"top",wrapText:true};if(i>1&&i%2===0)row.fill={type:"pattern",pattern:"solid",fgColor:{argb:"FFF2F6FA"}};});
-    const overflowSheet=wb.getWorksheet("GPB Continued");
-    if(overflowSheet){overflowSheet.views=[{state:"frozen",ySplit:1}];overflowSheet.autoFilter={from:{row:1,column:1},to:{row:1,column:overflowSheet.columns.length}};overflowSheet.getRow(1).font={bold:true,color:{argb:"FFFFFFFF"}};overflowSheet.getRow(1).fill={type:"pattern",pattern:"solid",fgColor:{argb:"FF17365D"}};overflowSheet.eachRow((row,i)=>{row.alignment={vertical:"top",wrapText:true};if(i>1&&i%2===0)row.fill={type:"pattern",pattern:"solid",fgColor:{argb:"FFF2F6FA"}};});}
+    data.eachRow((row,i)=>{
+      row.alignment={vertical:"top",wrapText:true};
+      if(i>1){
+        if(i%2===0)row.fill={type:"pattern",pattern:"solid",fgColor:{argb:"FFF2F6FA"}};
+        const lineCount=Math.max(1,...row.values.slice(1).map(v=>String(v??"").split("\n").length));
+        row.height=Math.min(300,Math.max(22,lineCount*15));
+      }
+    });
+
     const budgetSheet=wb.getWorksheet("Budget Breakdown")||wb.addWorksheet("Budget Breakdown");
     if(budgetSheet.rowCount) budgetSheet.spliceRows(1,budgetSheet.rowCount);
     budgetSheet.addRow(["Activity ID","Responsible Unit","GAAD Activity","Category","Category-Specific Itemized Breakdown","Amount","Cost Breakdown / Notes"]);
@@ -656,65 +740,8 @@ app.get("/api/exports/gpb.xlsx", requireAuth, async (req,res) => {
     const accomplishments=wb.getWorksheet("Accomplishment Report")||wb.addWorksheet("Accomplishment Report");
     if(accomplishments.rowCount) accomplishments.spliceRows(1,accomplishments.rowCount);
     accomplishments.addRow(["Activity ID","Responsible Unit","GAAD Activity","Actual Female","Actual Male","Actual N/A","Actual Results","Status","Actual Cost","Cost Breakdown","Justification","Variance Remarks"]);
-    const exportIds=rows.map(a=>a.activity_id);
-    const budgetRows=exportIds.length?db.prepare(`SELECT bl.*,a.gad_activity,d.name department_name FROM budget_lines bl JOIN activities a ON a.activity_id=bl.activity_id LEFT JOIN departments d ON d.id=a.department_id WHERE bl.activity_id IN (${exportIds.map(()=>"?").join(",")}) ORDER BY a.activity_id,bl.category,bl.id`).all(...exportIds):[];
-    const utilRows=exportIds.length?db.prepare(`SELECT u.*,a.gad_activity,d.name department_name FROM utilization u JOIN activities a ON a.activity_id=u.activity_id LEFT JOIN departments d ON d.id=a.department_id WHERE u.activity_id IN (${exportIds.map(()=>"?").join(",")}) ORDER BY a.activity_id,u.month,u.category,u.id`).all(...exportIds):[];
-    const itemizedBreakdown=r=>{
-      const item=String(r.item||"Item");
-      if(r.category==="PS")return `${r.position||item} | Staff: ${r.staff_count||0} | Hours: ${r.hours||0} | Patients/Participants: ${r.patients||0} | SG: ${r.salary_grade||"—"} | Hourly rate: ₱${Number(r.hourly_rate||0).toFixed(2)}`;
-      if(r.category==="MATERIALS")return `${item} | Quantity of Item: ${r.quantity||0} × Price per Unit: ₱${Number(r.unit_price||0).toFixed(2)}`;
-      if(r.category==="VENUE/FOOD")return `${item} | Quantity of Pack: ${r.quantity||0} × Price per Pack: ₱${Number(r.unit_price||0).toFixed(2)}`;
-      if(r.category==="PATIENT EXPENSE")return `${item} | Patients: ${r.patients||0} × Quantity per patient: ${r.quantity||0} × Unit price: ₱${Number(r.unit_price||0).toFixed(2)}`;
-      if(r.category==="HONORARIA")return `Rate per Hour: ₱${Number(r.rate_per_hour||0).toFixed(2)} × No. of Hours: ${r.hours||0}`;
-      return item;
-    };
     for(const r of budgetRows) budgetSheet.addRow([r.activity_id,r.department_name,r.gad_activity,r.category,itemizedBreakdown(r),r.amount,r.notes]);
-    for(const r of utilRows) utilizationSheet.addRow([r.activity_id,r.department_name,r.gad_activity,months[Number(r.month)-1]||r.month,r.category,itemizedBreakdown(r),r.amount,r.notes]);
-
-    // DCES Export Data contains both the one-row-per-activity summary above and a
-    // complete itemized-detail table below. This duplicates the breakdown-sheet
-    // records intentionally so users do not need to copy/paste between worksheets.
-    const detailRows = [
-      ...budgetRows.map(r => ["Budget",r.activity_id,r.department_name,r.gad_activity,"",r.category,r.item||r.position||"",itemizedBreakdown(r),Number(r.amount||0),r.notes||""]),
-      ...utilRows.map(r => ["Utilization",r.activity_id,r.department_name,r.gad_activity,months[Number(r.month)-1]||String(r.month||""),r.category,r.item||r.position||"",itemizedBreakdown(r),Number(r.amount||0),r.notes||""])
-    ];
-    const detailTitleRow = data.rowCount + 2;
-    data.mergeCells(detailTitleRow,1,detailTitleRow,10);
-    const detailTitle = data.getCell(detailTitleRow,1);
-    detailTitle.value = "ITEMIZED BUDGET & UTILIZATION DETAILS";
-    detailTitle.font = {bold:true,color:{argb:"FFFFFFFF"},size:12};
-    detailTitle.fill = {type:"pattern",pattern:"solid",fgColor:{argb:"FF17365D"}};
-    detailTitle.alignment = {vertical:"middle"};
-    data.getRow(detailTitleRow).height = 22;
-    const detailHeaders=[
-      "Record Type","Activity ID","Responsible Unit","GAAD Activity","Month",
-      "Category","Item Description","Category-Specific Itemized Breakdown",
-      "Amount / Actual Amount","Cost Breakdown / Notes"
-    ];
-    if(detailRows.length){
-      data.addTable({
-        name:"DCESItemizedDetails",
-        ref:`A${detailTitleRow+1}`,
-        headerRow:true,
-        totalsRow:false,
-        style:{theme:"TableStyleMedium2",showRowStripes:true},
-        columns:detailHeaders.map(name=>({name,filterButton:true})),
-        rows:detailRows
-      });
-    }else{
-      // ExcelJS 4.4.0 requires at least one data row for addTable; preserve the
-      // detail-section headers without creating an invalid empty Excel table.
-      const headerRow=data.getRow(detailTitleRow+1);
-      detailHeaders.forEach((header,index)=>{headerRow.getCell(index+1).value=header;});
-      headerRow.font={bold:true,color:{argb:"FFFFFFFF"}};
-      headerRow.fill={type:"pattern",pattern:"solid",fgColor:{argb:"FF244867"}};
-      headerRow.alignment={vertical:"middle",wrapText:true};
-    }
-    const detailWidths=[18,18,30,36,16,22,30,54,20,40];
-    detailWidths.forEach((width,index)=>{data.getColumn(index+1).width=Math.max(data.getColumn(index+1).width||0,width);});
-    for(let rowNo=detailTitleRow+1;rowNo<=detailTitleRow+1+detailRows.length;rowNo++){
-      data.getRow(rowNo).alignment={vertical:"top",wrapText:true};
-    }
+    for(const r of utilRows){const month=months[Number(r.month)-1]||r.month;utilizationSheet.addRow([r.activity_id,r.department_name,r.gad_activity,month,r.category,itemizedBreakdown(r),r.amount,r.notes]);}
 
     for(const a of rows) accomplishments.addRow([a.activity_id,a.department_name,a.gad_activity,a.actual_female,a.actual_male,a.actual_na,a.actual_results,accomplishmentStatus(a),a.actual_cost,a.actual_cost_breakdown,a.actual_justification,a.actual_variance]);
     for(const sh of [budgetSheet,utilizationSheet,accomplishments]){sh.views=[{state:"frozen",ySplit:1}];sh.getRow(1).font={bold:true};sh.autoFilter={from:{row:1,column:1},to:{row:1,column:sh.columnCount}};sh.columns.forEach(c=>{const vals=(c.values||[]).filter(v=>v!=null).map(v=>String(v).length+2);c.width=Math.min(36,Math.max(14,...vals));});}
