@@ -58,3 +58,11 @@
 - Expanded the Excel `DCES Export Data` worksheet with a second filterable table titled **ITEMIZED BUDGET & UTILIZATION DETAILS**.
 - The new table automatically duplicates each row from the `Budget Breakdown` and `Utilization Breakdown` worksheets, identifying each record as Budget or Utilization and including activity ID, responsible unit, GAAD activity, month (month name for utilization), category, item description, category-specific breakdown, amount, and notes.
 - This keeps the existing one-row-per-activity summary at the top of `DCES Export Data` and adds all itemized entries below it, avoiding copy/paste and avoiding mixing detail amounts into the activity summary totals.
+
+
+## Follow-up: Budget Total Formula and Export Detail Mapping
+- Per-activity NEP Budget and GAA Budget are derived automatically as PS Budget + MOOE Budget; users no longer enter those two totals manually.
+- Budget line create/edit/delete operations update PS, MOOE, NEP, and GAA totals together.
+- Dashboard overview NEP and GAA totals sum the derived per-activity PS + MOOE amounts across the selected reporting year; approved totals retain the approval condition.
+- Activity list, detail, preview, CSV, Excel, and PDF export payloads expose the same derived per-activity amounts, including older saved activities.
+- CSV and the DCES Export Data sheet place all budget category expense details in both NEP and GAA breakdown cells; utilization details remain in Actual Cost Breakdown on the same activity row.

@@ -209,6 +209,14 @@ app.get("/api/users/export.csv", requireAuth, requireAdmin, (_req, res) => {
 });
 
 
+function calculatedActivityBudget(psBudget, mooeBudget) {
+  return Math.round(((Number(psBudget) || 0) + (Number(mooeBudget) || 0)) * 100) / 100;
+}
+function withCalculatedActivityBudgets(activity) {
+  const total = calculatedActivityBudget(activity.ps_budget, activity.mooe_budget);
+  return { ...activity, budget_nep: total, budget_gaa: total };
+}
+
 function canReadActivity(req, activity) {
   return ["admin","technical","finance"].includes(req.session.user.role) || activity.department_id === req.session.user.departmentId || activity.created_by === req.session.user.id;
 }
@@ -217,7 +225,7 @@ app.get("/api/activities", requireAuth, (req, res) => {
   const rows = ["admin","technical","finance"].includes(req.session.user.role)
     ? db.prepare("SELECT a.*,d.name AS department_name,d.code AS department_code,COALESCE((SELECT SUM(u.amount) FROM utilization u WHERE u.activity_id=a.activity_id),0) AS utilization_total FROM activities a LEFT JOIN departments d ON d.id=a.department_id WHERE a.year_id=? ORDER BY a.updated_at DESC").all(year)
     : db.prepare("SELECT a.*,d.name AS department_name,d.code AS department_code,COALESCE((SELECT SUM(u.amount) FROM utilization u WHERE u.activity_id=a.activity_id),0) AS utilization_total FROM activities a LEFT JOIN departments d ON d.id=a.department_id WHERE a.year_id=? AND a.department_id = ? ORDER BY a.updated_at DESC").all(year, req.session.user.departmentId || req.session.user.id);
-  res.json({ activities: rows });
+  res.json({ activities: rows.map(withCalculatedActivityBudgets) });
 });
 app.post("/api/activities", requireAuth, requireRole("admin","encoder"), (req, res) => {
   const d = req.body || {};
@@ -232,7 +240,16 @@ app.post("/api/activities", requireAuth, requireRole("admin","encoder"), (req, r
     "gaa_female","gaa_male","gaa_na","budget_gaa","gaa_cost_breakdown","gaa_justification","variance_remarks",
     "actual_female","actual_male","actual_na","actual_results","status","actual_cost","actual_cost_breakdown","actual_justification","actual_variance","budget_source","responsible_unit"
   ];
-  const vals = fields.map(k => k === "responsible_unit" ? department.name : (d[k] ?? null));
+  const psBudget = Number(d.ps_budget) || 0;
+  const mooeBudget = Number(d.mooe_budget) || 0;
+  const activityBudgetTotal = calculatedActivityBudget(psBudget, mooeBudget);
+  const vals = fields.map(k => {
+    if (k === "responsible_unit") return department.name;
+    if (k === "ps_budget") return psBudget;
+    if (k === "mooe_budget") return mooeBudget;
+    if (k === "budget_nep" || k === "budget_gaa") return activityBudgetTotal;
+    return d[k] ?? null;
+  });
   const accomplishmentText = [d.actual_female,d.actual_male,d.actual_na,d.actual_results,d.actual_cost,d.actual_cost_breakdown,d.actual_variance].some(v=>String(v||"").trim()&&String(v||"")!=="0");
   const autoStatus = String(d.actual_justification||"").trim() ? "Finished" : (String(d.status||"")==="On Process" || accomplishmentText) ? "On Process" : "Not Started";
   vals[fields.indexOf("status")] = autoStatus;
@@ -261,7 +278,16 @@ app.put("/api/activities/:activityId", requireAuth, (req, res) => {
     "gaa_female","gaa_male","gaa_na","budget_gaa","gaa_cost_breakdown","gaa_justification","variance_remarks",
     "actual_female","actual_male","actual_na","actual_results","status","actual_cost","actual_cost_breakdown","actual_justification","actual_variance","budget_source","responsible_unit"
   ];
-  const vals = fields.map(k => k === "responsible_unit" ? ((req.session.user.role === "admin" ? old.responsible_unit : (req.session.user.departmentName || old.responsible_unit))) : (req.body[k] ?? null));
+  const psBudget = Number(req.body.ps_budget) || 0;
+  const mooeBudget = Number(req.body.mooe_budget) || 0;
+  const activityBudgetTotal = calculatedActivityBudget(psBudget, mooeBudget);
+  const vals = fields.map(k => {
+    if (k === "responsible_unit") return req.session.user.role === "admin" ? old.responsible_unit : (req.session.user.departmentName || old.responsible_unit);
+    if (k === "ps_budget") return psBudget;
+    if (k === "mooe_budget") return mooeBudget;
+    if (k === "budget_nep" || k === "budget_gaa") return activityBudgetTotal;
+    return req.body[k] ?? null;
+  });
   const accomplishmentText = [req.body.actual_female,req.body.actual_male,req.body.actual_na,req.body.actual_results,req.body.actual_cost,req.body.actual_cost_breakdown,req.body.actual_variance].some(v=>String(v||"").trim()&&String(v||"")!=="0");
   const autoStatus = String(req.body.actual_justification||"").trim() ? "Finished" : (String(req.body.status||"")==="On Process" || accomplishmentText) ? "On Process" : "Not Started";
   vals[fields.indexOf("status")] = autoStatus;
@@ -309,7 +335,7 @@ app.get("/api/activities/:activityId", requireAuth, (req, res) => {
   if (!canReadActivity(req, activity)) return res.status(403).json({ error: "Not allowed." });
   const budgetLines = db.prepare("SELECT * FROM budget_lines WHERE activity_id=? ORDER BY id").all(req.params.activityId);
   const utilization = db.prepare("SELECT * FROM utilization WHERE activity_id=? ORDER BY month,id").all(req.params.activityId);
-  res.json({ activity, budgetLines, utilization });
+  res.json({ activity: withCalculatedActivityBudgets(activity), budgetLines, utilization });
 });
 app.get("/api/budget-lines", requireAuth, (req,res)=>{
   const year=Number(req.query.year||2027), broad=["admin","technical","finance"].includes(req.session.user.role);
@@ -368,7 +394,8 @@ app.post("/api/activities/:activityId/budget-lines", requireAuth, requireRole("a
     .run(req.params.activityId,d.category,d.item||d.position||"",d.position||"",staffCount,hours,patients,salaryGrade,hourlyRate,amount,d.notes||"",quantity,unitPrice,ratePerHour);
   const totals=db.prepare(`SELECT COALESCE(SUM(CASE WHEN category='PS' THEN amount ELSE 0 END),0) ps,
     COALESCE(SUM(CASE WHEN category<>'PS' THEN amount ELSE 0 END),0) mooe FROM budget_lines WHERE activity_id=?`).get(req.params.activityId);
-  db.prepare("UPDATE activities SET ps_budget=?,mooe_budget=?,updated_at=CURRENT_TIMESTAMP WHERE activity_id=?").run(totals.ps,totals.mooe,req.params.activityId);
+  const activityBudgetTotal = calculatedActivityBudget(totals.ps, totals.mooe);
+  db.prepare("UPDATE activities SET ps_budget=?,mooe_budget=?,budget_nep=?,budget_gaa=?,updated_at=CURRENT_TIMESTAMP WHERE activity_id=?").run(totals.ps,totals.mooe,activityBudgetTotal,activityBudgetTotal,req.params.activityId);
   res.status(201).json({id:result.lastInsertRowid,totals});
 });
 app.put("/api/budget-lines/:id", requireAuth, requireRole("admin","encoder"), (req,res)=>{
@@ -400,7 +427,8 @@ app.put("/api/budget-lines/:id", requireAuth, requireRole("admin","encoder"), (r
   db.prepare("UPDATE budget_lines SET category=?,item=?,position=?,staff_count=?,hours=?,patients=?,salary_grade=?,hourly_rate=?,amount=?,notes=?,quantity=?,unit_price=?,rate_per_hour=? WHERE id=?")
     .run(category,item,position,staffCount,hours,patients,salaryGrade,hourlyRate,amount,String(d.notes??line.notes??""),quantity,unitPrice,ratePerHour,id);
   const totals=db.prepare("SELECT COALESCE(SUM(CASE WHEN category='PS' THEN amount ELSE 0 END),0) ps,COALESCE(SUM(CASE WHEN category<>'PS' THEN amount ELSE 0 END),0) mooe FROM budget_lines WHERE activity_id=?").get(line.activity_id);
-  db.prepare("UPDATE activities SET ps_budget=?,mooe_budget=?,updated_at=CURRENT_TIMESTAMP WHERE activity_id=?").run(totals.ps,totals.mooe,line.activity_id);
+  const activityBudgetTotal = calculatedActivityBudget(totals.ps, totals.mooe);
+  db.prepare("UPDATE activities SET ps_budget=?,mooe_budget=?,budget_nep=?,budget_gaa=?,updated_at=CURRENT_TIMESTAMP WHERE activity_id=?").run(totals.ps,totals.mooe,activityBudgetTotal,activityBudgetTotal,line.activity_id);
   res.json({ok:true,totals,amount});
 });
 app.delete("/api/budget-lines/:id", requireAuth, requireRole("admin","encoder"), (req,res)=>{
@@ -410,7 +438,8 @@ app.delete("/api/budget-lines/:id", requireAuth, requireRole("admin","encoder"),
   if(!activity||!canEditActivity(req,activity))return res.status(403).json({error:"You cannot delete this budget line."});
   db.prepare("DELETE FROM budget_lines WHERE id=?").run(Number(req.params.id));
   const totals=db.prepare(`SELECT COALESCE(SUM(CASE WHEN category='PS' THEN amount ELSE 0 END),0) ps,COALESCE(SUM(CASE WHEN category<>'PS' THEN amount ELSE 0 END),0) mooe FROM budget_lines WHERE activity_id=?`).get(line.activity_id);
-  db.prepare("UPDATE activities SET ps_budget=?,mooe_budget=?,updated_at=CURRENT_TIMESTAMP WHERE activity_id=?").run(totals.ps,totals.mooe,line.activity_id);
+  const activityBudgetTotal = calculatedActivityBudget(totals.ps, totals.mooe);
+  db.prepare("UPDATE activities SET ps_budget=?,mooe_budget=?,budget_nep=?,budget_gaa=?,updated_at=CURRENT_TIMESTAMP WHERE activity_id=?").run(totals.ps,totals.mooe,activityBudgetTotal,activityBudgetTotal,line.activity_id);
   res.json({ok:true,totals});
 });
 app.post("/api/activities/:activityId/utilization", requireAuth, requireRole("admin","encoder"), (req, res) => {
@@ -463,18 +492,19 @@ app.get("/api/reports/summary", requireAuth, (req,res)=>{
   // Encoded totals include every workflow state so draft/unsubmitted records are visible to encoders.
   // Approved totals remain separate to preserve the approval gate required for official totals.
   const activityTotals = db.prepare(`SELECT COUNT(*) count,
-    COALESCE(SUM(a.budget_nep),0) nep,
-    COALESCE(SUM(a.budget_gaa),0) gaa,
-    COALESCE(SUM(CASE WHEN a.workflow_status='approved' THEN a.budget_nep ELSE 0 END),0) approvedNep,
-    COALESCE(SUM(CASE WHEN a.workflow_status='approved' THEN a.budget_gaa ELSE 0 END),0) approvedGaa
+    COALESCE(SUM(COALESCE(a.ps_budget,0)+COALESCE(a.mooe_budget,0)),0) nep,
+    COALESCE(SUM(COALESCE(a.ps_budget,0)+COALESCE(a.mooe_budget,0)),0) gaa,
+    COALESCE(SUM(CASE WHEN a.workflow_status='approved' THEN COALESCE(a.ps_budget,0)+COALESCE(a.mooe_budget,0) ELSE 0 END),0) approvedNep,
+    COALESCE(SUM(CASE WHEN a.workflow_status='approved' THEN COALESCE(a.ps_budget,0)+COALESCE(a.mooe_budget,0) ELSE 0 END),0) approvedGaa
     FROM activities a WHERE a.year_id=?${owner}`).get(...params);
 
   const budgetTotals = db.prepare(`SELECT
-    COALESCE(SUM(CASE WHEN bl.category='PS' THEN bl.amount ELSE 0 END),0) psTotal,
-    COALESCE(SUM(CASE WHEN bl.category<>'PS' THEN bl.amount ELSE 0 END),0) mooeTotal,
-    COALESCE(SUM(CASE WHEN a.workflow_status='approved' THEN bl.amount ELSE 0 END),0) approvedItemizedBudgetTotal
-    FROM budget_lines bl JOIN activities a ON a.activity_id=bl.activity_id
-    WHERE a.year_id=?${owner}`).get(...params);
+    COALESCE(SUM(COALESCE(a.ps_budget,0)),0) psTotal,
+    COALESCE(SUM(COALESCE(a.mooe_budget,0)),0) mooeTotal,
+    COALESCE(SUM(CASE WHEN a.workflow_status='approved' THEN
+      (SELECT COALESCE(SUM(bl.amount),0) FROM budget_lines bl WHERE bl.activity_id=a.activity_id)
+      ELSE 0 END),0) approvedItemizedBudgetTotal
+    FROM activities a WHERE a.year_id=?${owner}`).get(...params);
 
   const utilizationTotals = db.prepare(`SELECT COALESCE(SUM(u.amount),0) utilizationTotal
     FROM utilization u JOIN activities a ON a.activity_id=u.activity_id
@@ -491,6 +521,7 @@ app.get("/api/reports/activities.csv", requireAuth, (req,res)=>{
   let rows=["admin","technical","finance"].includes(req.session.user.role)
     ? db.prepare("SELECT * FROM activities WHERE year_id=? ORDER BY activity_id").all(year)
     : db.prepare("SELECT * FROM activities WHERE year_id=? AND department_id=? ORDER BY activity_id").all(year, req.session.user.departmentId);
+  rows = rows.map(withCalculatedActivityBudgets);
   const ids=rows.map(a=>a.activity_id);
   const marks=ids.map(()=>"?").join(",");
   const budgetRows=ids.length?db.prepare(`SELECT bl.*,a.budget_source,a.budget_nep,a.budget_gaa FROM budget_lines bl JOIN activities a ON a.activity_id=bl.activity_id WHERE bl.activity_id IN (${marks}) ORDER BY a.activity_id,bl.category,bl.id`).all(...ids):[];
@@ -510,8 +541,10 @@ app.get("/api/reports/activities.csv", requireAuth, (req,res)=>{
   const utilizationByActivity=new Map(ids.map(id=>[id,[]]));
   for(const line of budgetRows){
     const target=budgetByActivity.get(line.activity_id);if(!target)continue;
-    const isNep=String(line.budget_source||"").toUpperCase().includes("NEP")||(Number(line.budget_nep||0)>0&&Number(line.budget_gaa||0)===0);
-    target[isNep?"nep":"gaa"].push(`[${line.category}] ${describeLine(line)} | Total: ${cash(line.amount)}`);
+    const detail = `[${line.category}] ${describeLine(line)} | Total: ${cash(line.amount)}`;
+    // Both NEP and GAA fields display the full PS + MOOE itemized basis for the activity.
+    target.nep.push(detail);
+    target.gaa.push(detail);
   }
   for(const line of utilRows){
     const month=monthNames[Number(line.month)-1]||String(line.month||"");
@@ -553,7 +586,8 @@ function exportRowsForUser(req, year) {
     ? db.prepare("SELECT a.*,d.name AS department_name,d.code AS department_code,COALESCE((SELECT SUM(u.amount) FROM utilization u WHERE u.activity_id=a.activity_id),0) utilization_total FROM activities a LEFT JOIN departments d ON d.id=a.department_id WHERE a.year_id=? ORDER BY d.name,a.activity_id").all(year)
     : db.prepare("SELECT a.*,d.name AS department_name,d.code AS department_code,COALESCE((SELECT SUM(u.amount) FROM utilization u WHERE u.activity_id=a.activity_id),0) utilization_total FROM activities a LEFT JOIN departments d ON d.id=a.department_id WHERE a.year_id=? AND a.department_id=? ORDER BY a.activity_id").all(year,req.session.user.departmentId);
   const selected = String(req.query.activityIds || "").split(",").map(x=>x.trim()).filter(Boolean);
-  return selected.length ? base.filter(a=>selected.includes(a.activity_id)) : base;
+  const visible = selected.length ? base.filter(a=>selected.includes(a.activity_id)) : base;
+  return visible.map(withCalculatedActivityBudgets);
 }
 function accomplishmentStatus(a){
   if(String(a.actual_justification||"").trim()) return "Finished";
@@ -654,9 +688,8 @@ app.get("/api/exports/gpb.xlsx", requireAuth, async (req,res) => {
       const activity=rows.find(a=>a.activity_id===r.activity_id);
       const target=budgetDetailsBySource.get(r.activity_id);
       if(target){
-        const source=String(activity?.budget_source||"").toUpperCase();
-        const useNep=source.includes("NEP")||(Number(activity?.budget_nep||0)>0&&Number(activity?.budget_gaa||0)===0);
-        target[useNep?"nep":"gaa"].push(line);
+        target.nep.push(line);
+        target.gaa.push(line);
       }
     }
     for(const r of utilRows){

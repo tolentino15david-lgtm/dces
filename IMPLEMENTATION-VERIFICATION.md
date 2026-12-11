@@ -45,3 +45,13 @@ A full `npm run install:all` / Vite production build could not run because the p
 - Kept the separate Budget Breakdown and Utilization Breakdown tabs for full row-by-row detail.
 - Updated activities CSV to include itemized budget and utilization details in its existing Cost Breakdown fields, keeping one CSV record per activity.
 - Backend syntax passed with Node 22. A dependency-backed Vite build and real ExcelJS workbook-generation test were not run in this isolated build environment; verify those locally before Render deployment.
+
+## Follow-up correction — automatic NEP/GAA formula (11 December 2026)
+
+- Per-activity NEP Budget and GAA Budget are now calculated as `PS Budget + MOOE Budget`; both fields are read-only in activity creation/editing.
+- Backend create/update ignores manually submitted NEP/GAA values and stores the derived total. Saving, editing, or deleting an itemized budget line recalculates PS, MOOE, NEP, and GAA together.
+- Activity list/detail APIs and export payloads derive NEP/GAA the same way for legacy records, so old records display consistently without requiring users to edit them.
+- Dashboard overview NEP and GAA cards sum the derived total across all activities in the selected reporting year. PS and MOOE overview cards now sum per-activity PS/MOOE values, while approved itemized totals remain approval-gated.
+- CSV and Excel `DCES Export Data` now put the complete activity budget itemization in both existing NEP and GAA cost-breakdown cells. Utilization detail remains in the existing Actual Cost Breakdown cell on the same activity row. No extra item rows are appended to the DCES Export Data sheet.
+- Validation performed: backend `node --check` passed; frontend JSX transpilation passed using TypeScript; SQLite summary SQL smoke test passed with Draft, Submitted, and Approved sample activities; package integrity check passed after archiving.
+- Not performed: full dependency-backed Vite build, authenticated HTTP end-to-end tests, and actual ExcelJS workbook runtime generation. These must be verified locally before Render deployment.
