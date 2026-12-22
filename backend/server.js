@@ -495,7 +495,7 @@ app.get("/api/reports/summary", requireAuth, (req,res)=>{
     COALESCE(SUM(COALESCE(a.ps_budget,0)+COALESCE(a.mooe_budget,0)),0) nep,
     COALESCE(SUM(COALESCE(a.ps_budget,0)+COALESCE(a.mooe_budget,0)),0) gaa,
     COALESCE(SUM(CASE WHEN a.workflow_status='approved' THEN COALESCE(a.ps_budget,0)+COALESCE(a.mooe_budget,0) ELSE 0 END),0) approvedNep,
-    COALESCE(SUM(CASE WHEN a.workflow_status='approved' THEN COALESCE(a.ps_budget,0)+COALESCE(a.mooe_budget,0) ELSE 0 END),0) approvedGaa
+    0 approvedGaa
     FROM activities a WHERE a.year_id=?${owner}`).get(...params);
 
   const budgetTotals = db.prepare(`SELECT
@@ -506,6 +506,15 @@ app.get("/api/reports/summary", requireAuth, (req,res)=>{
       ELSE 0 END),0) approvedItemizedBudgetTotal
     FROM activities a WHERE a.year_id=?${owner}`).get(...params);
 
+  // Approved GAA is based on approved itemized budget lines. Legacy approved activities
+  // without itemized lines fall back to their saved PS + MOOE amounts.
+  const approvedGaaRow = db.prepare(`SELECT COALESCE(SUM(CASE WHEN a.workflow_status='approved' THEN
+      CASE WHEN EXISTS(SELECT 1 FROM budget_lines blx WHERE blx.activity_id=a.activity_id)
+        THEN (SELECT COALESCE(SUM(bl.amount),0) FROM budget_lines bl WHERE bl.activity_id=a.activity_id)
+        ELSE COALESCE(a.ps_budget,0)+COALESCE(a.mooe_budget,0) END
+      ELSE 0 END),0) approvedGaa
+    FROM activities a WHERE a.year_id=?${owner}`).get(...params);
+
   const utilizationTotals = db.prepare(`SELECT COALESCE(SUM(u.amount),0) utilizationTotal
     FROM utilization u JOIN activities a ON a.activity_id=u.activity_id
     WHERE a.year_id=?${owner}`).get(...params);
@@ -514,7 +523,7 @@ app.get("/api/reports/summary", requireAuth, (req,res)=>{
     WHERE a.year_id=? AND a.workflow_status='approved'${owner}`).get(...params);
 
   const monthly=db.prepare(`SELECT u.month,COALESCE(SUM(u.amount),0) total FROM utilization u JOIN activities a ON a.activity_id=u.activity_id WHERE a.year_id=?${owner} GROUP BY u.month ORDER BY u.month`).all(...params);
-  res.json({activities:{...activityTotals,...budgetTotals,...utilizationTotals,...approvedUtilization},monthly});
+  res.json({activities:{...activityTotals,...budgetTotals,...utilizationTotals,...approvedUtilization,approvedGaa:approvedGaaRow.approvedGaa},monthly});
 });
 app.get("/api/reports/activities.csv", requireAuth, (req,res)=>{
   const year = Number(req.query.year || 2027);
